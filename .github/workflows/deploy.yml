@@ -5,6 +5,9 @@ on:
     tags:
     - '*.*.*'
 
+permissions:
+  contents: read
+
 jobs:
 
   # check version in package.json and in tracker constants is the same as the tag version
@@ -68,6 +71,8 @@ jobs:
 
   # create a release on Github
   release:
+    permissions:
+      contents: write # create the GitHub release
     needs: ["publish_npm", "version_check"]
     runs-on: ubuntu-latest
 
