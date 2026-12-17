@@ -78,3 +78,14 @@ The @snowplowcla bot will guide you through the process.
 Please do not log an issue if you are asking for support, all of our community support requests go through our Discourse forum: https://discourse.snowplowanalytics.com/.
 
 Posting your problem there ensures more people will see it and you should get support faster than creating a new issue on GitHub. Please do create a new issue on GitHub if you think you've found a bug though!
+
+## Releasing
+
+Releases are for maintainers.
+
+1. Merge a PR that sets the new version in `package.json`, `package-lock.json` and `TRACKER_VERSION` in `src/source/Snowplow/Internal/TrackerConstants.bs`.
+2. Push a tag with exactly that version, for example `0.4.0`. The `deploy` workflow builds the package and then waits.
+3. Another maintainer checks the tagged commit and approves the `release` deployment on the workflow run. You can't approve your own release.
+4. The workflow publishes to npm and creates the GitHub release. Versions with a `-` (prereleases) get the npm tag `next`.
+
+Publishing uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers). The trusted publisher on npm is tied to this repository, `deploy.yml` and the `release` environment: renaming any of them breaks publishing until it is recreated.

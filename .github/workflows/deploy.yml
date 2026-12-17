@@ -5,101 +5,121 @@ on:
     tags:
     - '*.*.*'
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
 
-  # check version in package.json and in tracker constants is the same as the tag version
-  version_check:
+  # check that the tag matches the versions in the code, then build the npm tarball and the release archives
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
-      v_tracker: ${{ steps.version.outputs.TRACKER_VERSION}}
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Setup Node
-      uses: actions/setup-node@v4
-      with:
-        node-version: lts/*
-
-    - name: Get tag and tracker versions
-      id: version
-      run: |
-        echo ::set-output name=TAG_VERSION::${GITHUB_REF#refs/*/}
-        echo "##[set-output name=TRACKER_VERSION;]$(node -p "require('./package.json').version")"
-        echo "##[set-output name=CODE_TRACKER_VERSION;]$(cat src/source/Snowplow/Internal/TrackerConstants.bs | sed -n -e 's/^.*TRACKER_VERSION = "\(.*\)"/\1/p')"
-    - name: Fail if version mismatch
-      run: |
-        if [ "${{ steps.version.outputs.TAG_VERSION }}" != "${{ steps.version.outputs.TRACKER_VERSION }}" ] ; then
-          echo "Tag version (${{ steps.version.outputs.TAG_VERSION }}) doesn't match version in project (${{ steps.version.outputs.TRACKER_VERSION }})"
-          exit 1
-        fi
-        if [ "${{ steps.version.outputs.TAG_VERSION }}" != "${{ steps.version.outputs.CODE_TRACKER_VERSION }}" ] ; then
-          echo "Tag version (${{ steps.version.outputs.TAG_VERSION }}) doesn't match version in project(ios) (${{ steps.version.outputs.CODE_TRACKER_VERSION }})"
-          exit 1
-        fi
-
-  # build the package and publish on NPM
-  publish_npm:
-    needs: version_check
-    runs-on: ubuntu-latest
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: lts/*
-          registry-url: 'https://registry.npmjs.org'
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Fail if version mismatch
+        id: version
+        run: |
+          package_version=$(node -p "require('./package.json').version")
+          code_version=$(sed -n -e 's/^.*TRACKER_VERSION = "\(.*\)"/\1/p' src/source/Snowplow/Internal/TrackerConstants.bs)
+          if [ "$GITHUB_REF_NAME" != "$package_version" ] ; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $package_version in package.json"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "$code_version" ] ; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $code_version in TrackerConstants.bs"
+            exit 1
+          fi
+          echo "version=$package_version" >> "$GITHUB_OUTPUT"
 
       - name: Build dist files
         run: |
-          npm ci
-          npx --yes ropm install
+          npm ci --ignore-scripts
+          npx --yes ropm@0.11.13 install
           npm run build
 
-      - name: NPM Publish
+      - name: Package dist files
         run: |
-          npm publish --access public
+          mkdir npm-package release-archives
+          npm pack --pack-destination npm-package
+          zip -r release-archives/dist.zip dist
+          tar -czvf release-archives/dist.tar.gz dist
+
+      - name: Upload npm package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: npm-package/
+          if-no-files-found: error
+
+      - name: Upload release archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-archives
+          path: release-archives/
+          if-no-files-found: error
+
+  # publish the tarball on NPM, after a reviewer approves the deployment
+  publish_npm:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      id-token: write # for npm trusted publishing
+
+    steps:
+      # Trusted publishing needs npm 11.5.1 or later, which Node 24 bundles.
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download npm package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+
+      # npm refuses to publish a prerelease version without an explicit tag.
+      - name: NPM Publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DIST_TAG: ${{ contains(needs.build.outputs.version, '-') && 'next' || 'latest' }}
+        run: npm publish ./*.tgz --access public --ignore-scripts --tag "$DIST_TAG"
 
   # create a release on Github
   release:
+    needs: [build, publish_npm]
+    runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release
-    needs: ["publish_npm", "version_check"]
-    runs-on: ubuntu-latest
 
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - name: Download release archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-archives
 
-    - name: Build dist files
-      run: |
-        npm ci
-        npx --yes ropm install
-        npm run build
-
-    - name: Package dist folder
-      run: |
-        zip -r dist.zip dist
-        tar -czvf dist.tar.gz dist
-
-    - name: Release
-      uses: softprops/action-gh-release@v0.1.7
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ github.ref }}
-        name: Version ${{ needs.version_check.outputs.v_tracker }}
-        draft: false
-        prerelease: ${{ contains(needs.version_check.outputs.v_tracker, '-') }}
-        files: |
-          dist.zip
-          dist.tar.gz
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ contains(needs.build.outputs.version, '-') }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist.zip dist.tar.gz \
+            --verify-tag \
+            --title "Version $VERSION" \
+            --notes "" \
+            --prerelease="$PRERELEASE"
