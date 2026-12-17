@@ -29,7 +29,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/snowplow-incubator/snowplow-roku-tracker"
+    "url": "git+https://github.com/snowplow-incubator/snowplow-roku-tracker.git"
   },
   "contributors": [
     "Matus Tomlein"
